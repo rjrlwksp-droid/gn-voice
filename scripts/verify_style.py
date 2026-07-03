@@ -13,9 +13,10 @@ import re
 import sys
 from pathlib import Path
 
-AI_TELLS = ["안녕하세요", "이번 글에서는", "이 글에서는", "알아보겠습니다", "살펴보겠습니다",
-            "결론적으로", "요약하자면", "정리하면", "핵심은", "다음과 같습니다", "궁극적으로",
-            "시사합니다", "첫째", "둘째", "도움이 되셨다면", "놓치지 마세요", "아무튼"]
+
+def _load_tells() -> dict:
+    path = Path(__file__).resolve().parent.parent / "references" / "ai-tells.json"
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def body_of(text: str) -> str:
@@ -30,6 +31,21 @@ def body_of(text: str) -> str:
 def sentences(body: str):
     raw = re.split(r"(?<=[.!?…])\s+|\n+", body)
     return [s.strip() for s in raw if len(s.strip()) > 3]
+
+
+def _tell_count(sents, group: dict) -> int:
+    variants = group.get("variants", [])
+    if group.get("match") == "contain":
+        n = sum(1 for s in sents if any(v in s for v in variants))
+    else:
+        n = sum(1 for s in sents if any(s.startswith(v) for v in variants))
+    if group.get("series"):  # 열거 시퀀스(첫째·둘째…)는 존재 여부만 — 열거 길이를 처벌하지 않음
+        return 1 if n > 0 else 0
+    return n
+
+
+RANGE_ALLOW = 2
+SMOOTHNESS_SLACK = 1.2  # CV winner q5_95-range2-sm1p2: sm_pct = 0.10 * slack
 
 
 # 음슴체 근사: 문장 끝 어절이 ㅁ-받침 종성(~음/~함/~감/~뺌 …)이면 카운트.
@@ -82,7 +98,7 @@ def smoothness(body: str) -> dict:
     import statistics
     from collections import Counter
     sents = sentences(body)
-    if len(sents) < 4:
+    if len(sents) < 5:
         return {}
     ends = [re.sub(r'[)"\'”….?!\s]+$', "", s)[-2:] for s in sents]
     c = Counter(ends)
@@ -112,10 +128,12 @@ def main():
         v = sm.get(k)
         if v is None:
             continue
-        lo, hi = spec["p10"] * 0.9, spec["p90"] * 1.1
+        sm_pct = 0.10 * SMOOTHNESS_SLACK
+        lo = spec["p10"] * (1.0 - sm_pct)
+        hi = spec["p90"] * (1.0 + sm_pct)
         if v < lo or v > hi:
             violations.append({"metric": k, "type": "smoothness_band", "value": v,
-                               "expected": f"[{spec['p10']}, {spec['p90']}] (실제 코퍼스 밴드)"})
+                               "expected": f"[{spec['p10']}, {spec['p90']}] slack={sm_pct:.2f}"})
     # 1. must_zero
     # 초성체는 답글(reply) 전용 자산 — 코퍼스 실측 kh 6.10/1k, 그 외 전 셀 0.000
     if genre != "reply" and re.search(r"[ㅋㅎ]{2,}", body):
@@ -125,9 +143,25 @@ def main():
     if re.search(r"[\U0001F300-\U0001FAFF✨✅\U0001F525\U0001F4A1]", body):
         violations.append({"metric": "emoji", "type": "must_zero", "msg": "이모지 발견"})
     # 2. AI 상투구 역탐지
-    for t in AI_TELLS:
-        if t in body:
-            violations.append({"metric": "ai_tell", "type": "forbidden_phrase", "msg": t})
+    ai_tells = _load_tells()
+    sents = sentences(body)
+    hard = set(ai_tells.get("hard", []))
+    capped = ai_tells.get("capped", {})
+    group_counts = {
+        group["canon"]: _tell_count(sents, group)
+        for group in ai_tells.get("groups", [])
+    }
+    for canon, count in group_counts.items():
+        if canon in hard and count > 0:
+            violations.append({"metric": "ai_tell", "type": "forbidden_phrase", "msg": canon})
+    capped_counts = {canon: group_counts.get(canon, 0) for canon in capped}
+    for canon, count in capped_counts.items():
+        cap = capped[canon]
+        if count > cap:
+            violations.append({"metric": "ai_tell", "type": "tell_cap", "msg": f"{canon}×{count}(상한 {cap})"})
+    capped_kinds = sum(1 for count in capped_counts.values() if count > 0)
+    if capped_kinds > ai_tells.get("combo_limit", 2):
+        violations.append({"metric": "ai_tell", "type": "tell_combo", "msg": f"상투구 {capped_kinds}종 동반"})
     # 3. 범위 검사
     cell = slim["genres"].get(genre if not genre.startswith("wm-") else "column", {})
     mode = cell.get("range_mode", "direction_only")
@@ -141,11 +175,11 @@ def main():
             if v is not None and (v < lo - slack or v > hi + slack):
                 violations.append({"metric": m, "type": "range", "value": v,
                                    "expected": f"[{lo}, {hi}]±{round(slack, 2)}"})
-    hard_fail = any(x["type"] in ("must_zero", "forbidden_phrase") for x in violations)
+    hard_fail = any(x["type"] in ("must_zero", "forbidden_phrase", "tell_cap", "tell_combo") for x in violations)
     smooth_fails = [x for x in violations if x["type"] == "smoothness_band"]
     range_fails = [x for x in violations if x["type"] == "range"]
     # cycle-3: smoothness_band는 blocking — 과매끈이 곧 위장 실패의 최대 신호
-    verdict = {"pass": not hard_fail and not smooth_fails and len(range_fails) <= 2, "genre": genre,
+    verdict = {"pass": not hard_fail and not smooth_fails and len(range_fails) <= RANGE_ALLOW, "genre": genre,
                "range_mode": mode, "violations": violations, "metrics": metrics}
     print(json.dumps(verdict, ensure_ascii=False))
 

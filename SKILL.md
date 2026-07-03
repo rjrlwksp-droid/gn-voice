@@ -21,7 +21,7 @@ ROOT = 이 SKILL.md가 있는 디렉토리 (references/, scripts/ 포함)
 2. 옵션 파싱:
    - `--mode {compose|rewrite}` — **compose(기본, VOL2)**: 아이디어·초안을 재료로 웰메이드 글을 집필(약한 논거 폐기·재구성 허용, 웰메이드 > 보이스). **rewrite(VOL1)**: 명제 전량 보존 문체 윤문. 사용자가 "윤문해줘/문체만 바꿔줘"라고 하면 rewrite, "써줘/만들어줘/완성해줘"면 compose.
    - `--profile {copy|sns|launch|essay|column|lecture|expository|argumentative|prose|presentation|formal}` (compose 전용) — 실무 용도별 로직. 미지정 시 요청 문구로 추정: "팔릴/판매/카피"→copy, "스레드/포스트"→sns, "공지/모집"→launch, "브런치 에세이"→essay, "칼럼/분석"→column, "강의/튜토리얼/따라하기"→lecture, "설명문/교육/개념 설명"→expository, "논설문/사설/주장"→argumentative, "수필/문예/산문"→prose, "발표/PT/슬라이드/장표/발표자료"→presentation, "기고/보도자료/공문"→formal. 추정 결과를 실행 전 한 줄로 표기.
-   - `--style {auto|chat|reply|essay|lecture|biz-s|biz-l|column|wm-speech|wm-expository|wm-argumentative|wm-copy|wm-sns|wm-prose}` (기본 auto. 구 값 `biz`는 판별 트리가 biz-s/biz-l 결정)
+   - `--style {auto|chat|reply|essay|lecture|lecture-tip|promo|biz-s|biz-l|column|wm-speech|wm-expository|wm-argumentative|wm-copy|wm-sns|wm-prose}` (기본 auto. 구 값 `biz`는 판별 트리가 biz-s/biz-l 결정)
    - `--clean {preserve|moderate|clean}` (기본 preserve, rewrite 모드 전용)
    - `--wash {L0|L1|L2|L3}` (옵션) — 워싱 수준 축(SSOT: style-profile/axes-matrix.md). 미지정 시 스타일·프로파일 기본값:
      L0 티제거(formal·presentation) / L1 라이트(column·lecture·expository·argumentative·copy·launch) /
@@ -43,8 +43,16 @@ out_path: {cwd}/_workspace/{run_id}/final.md
 style_hint: {--style 값} / clean_level: {--clean 값} / wash_level: {--wash 값 또는 "auto"}
 ```
 
+## Phase 1.5 — 심사 게이트 (rewrite 모드 전용, compose 모드는 Phase 2로 직행)
+1. Phase 1(monolith) 완료 메시지의 verify 결과 확인. **fail**이면 심사 생략, Phase 2-2(기존 실패 처리)로 이동.
+2. **pass**면 `gn-voice-judge` 1회 호출 — 인자: final_path=out_path, input_path, genre={완료 메시지의 장르}, pack_dir={ROOT}/references/packs, ai_tells_path={ROOT}/references/ai-tells.json, fingerprint_path={ROOT}/references/fingerprint-slim.json.
+3. 등급 처리(재윤문은 전체 흐름에서 최대 1회):
+   - **A/B** → Phase 2로 진행.
+   - **C**이고 아직 재윤문 전이면 → judge의 재작업 지시문을 `gn-voice-monolith`에 rework_hint로 전달해 1회 재윤문(같은 run_id에 `final_v2.md`) → 게이트 통과 시 judge 재판정(1번으로 복귀, rework_hint는 재사용 안 함). 재판정이 A/B면 Phase 2, D면 아래 D 처리, 다시 C면(재윤문 예산 소진) 위반 사항을 명시한 채 Phase 2로 진행.
+   - **D** → 등급과 위반 사항을 사용자에게 그대로 보고하고 중단(Phase 2 미실행).
+
 ## Phase 2 — 결과 전달
-1. final.md를 Read해 본문을 사용자에게 제시(GNVOICE-SUMMARY 주석은 표로 요약해 별도 표기).
+1. final.md를 Read해 본문을 사용자에게 제시(GNVOICE-SUMMARY 주석과 judge 등급·위반 사항이 있으면 표로 요약해 별도 표기).
 2. verify fail이거나 confidence 低면 그 사실과 위반 지표를 명시하고, `--style` 수동 지정 재실행을 제안.
 3. 후속 요청("이 문단만", "clean으로") 시 같은 run_id 폴더에 `final_v2.md`로 버전 분리.
 

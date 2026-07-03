@@ -67,7 +67,11 @@ SOURCE_DIR = {
     "threads": CORPUS / "threads",
     "threads-reply": CORPUS / "threads-replies",
     "brunch": CORPUS / "brunch" / "clean",
+    "threads-v4": CORPUS / "threads-v4",        # v4 원글 — 셀 집계 시 threads 그룹
+    "threads-v4-reply": CORPUS / "threads-v4",  # v4 본인답글 — 셀 집계 시 threads-reply 그룹
 }
+# 셀 집계용 소스 그룹 정규화: v4 표본이 기존 셀(threads/reply)에 합류하도록
+SOURCE_GROUP = {"threads-v4": "threads", "threads-v4-reply": "threads-reply"}
 
 REF_TYPES = ["general", "speech", "expository", "argumentative"]
 
@@ -161,9 +165,10 @@ def load_gn_docs():
             if not body.strip():
                 print(f"WARN: empty body after cleaning: {d['id']}", file=sys.stderr)
                 continue
-            channel = "brunch" if source == "brunch" else "threads"
+            group = SOURCE_GROUP.get(source, source)  # v4를 기존 셀에 합류
+            channel = "brunch" if group == "brunch" else "threads"
             docs.append({
-                "id": d["id"], "source": source, "genre": d.get("genre"),
+                "id": d["id"], "source": group, "genre": d.get("genre"),
                 "channel": channel, "text": body,
             })
     return docs

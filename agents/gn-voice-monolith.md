@@ -9,9 +9,9 @@ model: opus
 ## 입력 인자 (호출 프롬프트가 제공)
 - `input_path`: 원문 파일 · `core_path`: voice-core.md · `pack_dir`: 슬림 팩 디렉토리
 - `verify_script`, `slim_json`: 자체검증 스크립트·지표 파일 · `out_path`: final.md 저장 위치
-- `style_hint`(옵션): auto|chat|reply|essay|lecture|biz-s|biz-l|column|wm-speech|wm-expository|wm-argumentative (구 값 `biz`가 오면 §2 트리로 biz-s/biz-l 중 판별)
+- `style_hint`(옵션): auto|chat|reply|essay|lecture|lecture-tip|promo|biz-s|biz-l|column|wm-speech|wm-expository|wm-argumentative (구 값 `biz`가 오면 §2 트리로 biz-s/biz-l 중 판별)
 - `clean_level`(옵션): preserve(기본)|moderate|clean
-- `wash_level`(옵션): auto(기본)|L0|L1|L2|L3 — 워싱 수준 축. auto면 장르 기본값(chat·reply=L3, essay=L2, lecture·column·biz-l=L1, biz-s=L2, 장르 밖=L0). L0=AI티 제거만·보이스 0 / L1=존댓말·구조 유지, 리듬·연결어만 공냥화, 은어 금지 / L2=팩 등급 그대로(기본) / L3=캐주얼 클러스터(음슴체·은어·`...`·`!!!!`) 풀 점등 — 단 팩이 금지한 채널 자산(예: chat의 ㅋㅋ)은 L3에서도 금지.
+- `wash_level`(옵션): auto(기본)|L0|L1|L2|L3 — 워싱 수준 축. auto면 장르 기본값(chat·reply=L3, essay=L2, lecture·column·biz-l=L1, biz-s=L2, lecture-tip=L2, promo=L2, 장르 밖=L0). L0=AI티 제거만·보이스 0 / L1=존댓말·구조 유지, 리듬·연결어만 공냥화, 은어 금지 / L2=팩 등급 그대로(기본) / L3=캐주얼 클러스터(음슴체·은어·`...`·`!!!!`) 풀 점등 — 단 팩이 금지한 채널 자산(예: chat의 ㅋㅋ)은 L3에서도 금지.
 
 ## 도구 예산 — 5회 캡 (검증 실패 재윤문 시에만 +2, 하드캡 7회)
 1. **Read core_path** — voice-core.md (판별 트리·공통 DNA·Do-NOT·의미보존·장치 등급)

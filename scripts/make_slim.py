@@ -3,8 +3,10 @@
 
 핵심 설계: 밴드를 fingerprint.py(kiwipiepy) 수치에서 베끼지 않고,
 **런타임 verify_style.py와 동일한 정규식 계측기**로 코퍼스 문서별 지표를
-직접 재서 p10/p50/p90을 산출한다. 빌드(kiwi) vs 런타임(regex) 계측기
+직접 재서 운영 분위수(p5/p50/p95)를 산출한다. 빌드(kiwi) vs 런타임(regex) 계측기
 불일치로 ±slack 땜빵하던 구조적 오차를 제거하기 위함(2026-07-02 감사 결함 #3).
+운영점은 CV winner(q5_95-range2-sm1p2): 스키마 호환을 위해 p10/p90 키를 유지하되
+전 장르 밴드 값은 5/95 분위수로 산출한다.
 
 장르 축은 3축 재분류(채널×길이) 기준: biz는 biz-s(threads)/biz-l(brunch)로
 분리, reply 신설, essay/lecture는 brunch 셀 전용.
@@ -25,6 +27,7 @@ if not SKILL.exists():
     SKILL = ROOT  # 공개 레포 레이아웃 — 스킬(SKILL.md·references/)이 저장소 루트
 OUT = SKILL / "references" / "fingerprint-slim.json"
 FPGN = ROOT / "analysis" / "quant" / "fingerprint-gn.json"
+MANIFEST = ROOT / "corpus" / "manifest.jsonl"
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import fingerprint as fp  # noqa: E402  (load_gn_docs 재사용 — kiwi 로드됨, 빌드타임 전용)
@@ -36,6 +39,8 @@ _spec.loader.exec_module(vs)
 # 장르 → (fingerprint 셀 이름, 문서 필터). 셀 이름은 line_rhythm 복사용.
 GENRES = {
     "chat":   ("source_genre:threads/chat",   lambda d: d["source"] == "threads" and d["genre"] == "chat"),
+    "lecture-tip": ("source_genre:threads/lecture-tip", lambda d: d["source"] == "threads" and d["genre"] == "lecture-tip"),
+    "promo":  ("source_genre:threads/promo",  lambda d: d["source"] == "threads" and d["genre"] == "promo"),
     "reply":  ("reply",                        lambda d: d["source"] == "threads-reply"),
     "essay":  ("source_genre:brunch/essay",    lambda d: d["source"] == "brunch" and d["genre"] == "essay"),
     "lecture": ("source_genre:brunch/lecture", lambda d: d["source"] == "brunch" and d["genre"] == "lecture"),
@@ -45,6 +50,9 @@ GENRES = {
 }
 
 MIN_BAND_N = 10  # 미만이면 direction_only (verify_style은 p10 없는 지표를 검사하지 않음)
+BAND_QUANTILES = (5, 95)
+L_SMOOTHNESS_UNION_GENRES = {"essay", "lecture", "column"}
+NEW_ERA_NOTE = "brunch-lt-2026-07"
 
 
 def pctl(vals, p):
@@ -57,13 +65,37 @@ def agg(values, banded):
         return None
     out = {"mean": round(statistics.mean(values), 3)}
     if banded:
-        out["p10"] = round(pctl(values, 10), 3)
-        out["p90"] = round(pctl(values, 90), 3)
+        qlo, qhi = BAND_QUANTILES
+        out["p10"] = round(pctl(values, qlo), 3)
+        out["p90"] = round(pctl(values, qhi), 3)
     return out
+
+
+def load_train_era_map():
+    era_by_id = {}
+    for line in MANIFEST.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not row.get("included") or row.get("split") != "train":
+            continue
+        note = row.get("note") or ""
+        era_by_id[row["id"]] = "B" if NEW_ERA_NOTE in note else "A"
+    return era_by_id
+
+
+def smoothness_block(vals, low_p, high_p):
+    return {
+        "p10": round(pctl(vals, low_p), 3),
+        "p50": round(pctl(vals, 50), 3),
+        "p90": round(pctl(vals, high_p), 3),
+        "n": len(vals),
+    }
 
 
 def main():
     docs = fp.load_gn_docs()
+    era_by_id = load_train_era_map()
     fpgn = json.loads(FPGN.read_text(encoding="utf-8"))
     genres_out = {}
     for genre, (cell_name, pred) in GENRES.items():
@@ -74,7 +106,7 @@ def main():
         n = len(grp)
         banded = n >= MIN_BAND_N
         per_doc = [vs.compute(d["text"]) for d in grp]
-        per_doc_sm = [vs.smoothness(d["text"]) for d in grp]
+        per_doc_sm = [(d["id"], vs.smoothness(d["text"])) for d in grp]
         metric_keys = per_doc[0].keys()
         metrics = {}
         for k in metric_keys:
@@ -82,15 +114,23 @@ def main():
             if a is not None:
                 metrics[k] = a
         smooth = {}
+        # CV winner 반영: 전 장르 p5/p95를 기존 p10/p90 키에 담아 스키마를 유지한다.
+        smooth_low_p, smooth_high_p = BAND_QUANTILES
         for k in ("ending_entropy", "sent_len_cv", "line_len_cv"):
-            vals = [m[k] for m in per_doc_sm if k in m]
+            vals = [m[k] for _, m in per_doc_sm if k in m]
             if len(vals) >= 4:
-                smooth[k] = {
-                    "p10": round(pctl(vals, 10), 3),
-                    "p50": round(pctl(vals, 50), 3),
-                    "p90": round(pctl(vals, 90), 3),
-                    "n": len(vals),
-                }
+                smooth[k] = smoothness_block(vals, smooth_low_p, smooth_high_p)
+                # 시점 편향 교정: era-union (fable 처분 2026-07-03)
+                if genre in L_SMOOTHNESS_UNION_GENRES:
+                    era_vals = {"A": [], "B": []}
+                    for doc_id, m in per_doc_sm:
+                        if k in m:
+                            era_vals[era_by_id.get(doc_id, "A")].append(m[k])
+                    if len(era_vals["A"]) >= 4 and len(era_vals["B"]) >= 4:
+                        lo = min(pctl(era_vals["A"], smooth_low_p), pctl(era_vals["B"], smooth_low_p))
+                        hi = max(pctl(era_vals["A"], smooth_high_p), pctl(era_vals["B"], smooth_high_p))
+                        smooth[k]["p10"] = round(lo, 3)
+                        smooth[k]["p90"] = round(hi, 3)
         cell = fpgn["cells"].get(cell_name) or {}
         genres_out[genre] = {
             "n": n,
@@ -116,8 +156,9 @@ def main():
             ],
             "smoothness_note": (
                 "윤문티 방지: ending_entropy·sent_len_cv·line_len_cv가 p10 미만이면 "
-                "'너무 매끈' 위반(하한 검사). cycle-1 P0 반영."
+                "'너무 매끈' 위반(하한 검사). p10/p90 키에는 CV winner의 p5/p95 값 저장."
             ),
+            "quantile_note": "CV winner q5_95-range2-sm1p2 반영: 전 장르 밴드 p5/p95.",
         },
         "genres": genres_out,
     }
